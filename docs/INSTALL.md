@@ -79,7 +79,7 @@ The budget covers engine Metal allocations and governor-managed memory. It is no
 | `--ssd-quota-bytes` | when enabled: 1,073,741,824 (1GiB) | Cache quota, positive integer bytes |
 | `--ssd-free-floor-bytes` | when enabled: 8,589,934,592 (8GiB) | Filesystem free-space floor, nonnegative integer bytes |
 | `--idle-reclaim-percent` | off | Opt-in. After 30 seconds with no active request, return empty KV backing and idle state buffers to the OS once host memory use reaches this percent of physical RAM, integer 1–100. Cached prefixes are kept |
-| `--gpu-duty-percent` | `100` | Share of wall time the GPU may be busy, integer 1–100. Below 100 the engine pauses after each command for `command time × (100 − N) / N`, so a background workload runs slower and leaves the GPU idle in between. See [Quiet mode](QUIET_MODE.md) |
+| `--gpu-duty-percent` | `100` | Share of wall time the GPU may be busy, integer 1–100. Below 100 the engine rests `command time × (100 − N) / N` after each command, capped at 250 ms per pause, so a background workload runs slower and leaves the GPU idle in between. For commands longer than the cap (long prefills) the effective GPU share stays above N. See [Quiet mode](QUIET_MODE.md) |
 
 Default cache disk usage is zero while SSD caching is disabled; model weights/downloads use separate disk space. SSD byte-limit flags require `--ssd-root`. For a 20GiB cache quota with an 8GiB free-space floor:
 

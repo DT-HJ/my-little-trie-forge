@@ -34,7 +34,10 @@ struct EngineConfig final {
   std::function<bool()> dispatchPaused;
   // Share of wall time the engine may keep commands on the GPU, 1-100. Below
   // 100, each completed command is followed by a dispatch pause of
-  // wall * (100 - duty) / duty so a background workload leaves the GPU idle.
+  // wall * (100 - duty) / duty, capped at 250 ms per pause (see
+  // engine/DutyCycle.hpp), so a background workload leaves the GPU idle in
+  // between. Commands longer than the cap, such as long prefills, therefore
+  // keep the effective GPU share above duty.
   uint32_t dutyPercent = 100;
   // Owner-thread hook for an optional asynchronous prefix restore. Return
   // true only after a bounded restore has been queued; storageReady() must

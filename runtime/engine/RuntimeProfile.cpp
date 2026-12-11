@@ -68,11 +68,12 @@ bool parseRuntimeProfile(std::string_view text, RuntimeProfile &profile) {
   return true;
 }
 
-RuntimeProfileApplier::RuntimeProfileApplier(std::filesystem::path directory,
-                                             RuntimeProfile startup,
-                                             uint64_t ceilingBytes)
+RuntimeProfileApplier::RuntimeProfileApplier(
+    std::filesystem::path directory, RuntimeProfile startup,
+    uint64_t ceilingBytes, uint64_t floorBytes)
     : requestPath_(directory / "profile"), appliedPath_(directory / "applied"),
-      requested_(startup), applied_(startup), ceilingBytes_(ceilingBytes) {}
+      requested_(startup), applied_(startup), ceilingBytes_(ceilingBytes),
+      floorBytes_(floorBytes) {}
 
 bool RuntimeProfileApplier::update(NativeRuntime &runtime,
                                    MemoryGovernor &governor) {
@@ -93,10 +94,14 @@ bool RuntimeProfileApplier::update(NativeRuntime &runtime,
   }
 
   const bool idle = runtime.idle();
-  const uint64_t target = requested_.memoryLimitBytes
-                              ? std::min(requested_.memoryLimitBytes,
-                                         ceilingBytes_)
-                              : ceilingBytes_;
+  uint64_t target = requested_.memoryLimitBytes
+                        ? std::min(requested_.memoryLimitBytes, ceilingBytes_)
+                        : ceilingBytes_;
+  // Defense in depth: the front end rejects a lower limit, but a stale or
+  // hand-written request file must not shrink the engine below the memory it
+  // needs for the fixed runtime, one active state cell and one KV extent.
+  if (target < floorBytes_)
+    target = floorBytes_;
   bool followUp = false;
   uint64_t pending = 0;
   if (target != governor.snapshot().limitBytes) {
@@ -131,6 +136,7 @@ void RuntimeProfileApplier::publish(const MemoryGovernor &governor,
        << "\nmemory_limit_bytes=" << governor.snapshot().limitBytes
        << "\nmemory_limit_pending_bytes=" << pendingBytes
        << "\nmemory_ceiling_bytes=" << ceilingBytes_
+       << "\nmemory_floor_bytes=" << floorBytes_
        << "\nreclaim_seq=" << applied_.reclaimSeq << '\n';
   const std::string content = text.str();
   if (content == lastPublished_)
