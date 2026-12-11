@@ -60,9 +60,11 @@ inline constexpr uint64_t kHostRecoveryMarginBytes = 2ULL << 30;
 
 // Without pressure, an engine idle this long returns empty KV backing and idle
 // state buffers once host usage reaches the configured percentage. Prefixes
-// stay cached; only memory that holds nothing is released.
+// stay cached; only memory that holds nothing is released. Idle reclaim is
+// opt-in: zero disables it, the default keeps it off, and operators enable it
+// with --idle-reclaim-percent 1-100.
 inline constexpr double kIdleReclaimDelayMilliseconds = 30'000.0;
-inline constexpr uint32_t kDefaultIdleReclaimPercent = 60;
+inline constexpr uint32_t kDefaultIdleReclaimPercent = 0;
 
 struct MemoryGovernorSnapshot {
   uint64_t limitBytes = 0;

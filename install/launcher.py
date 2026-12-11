@@ -547,8 +547,8 @@ def parse_args(argv=None):
     server.add_argument(
         "--idle-reclaim-percent",
         type=int,
-        help="after 30s idle, release empty KV backing once host memory use "
-        "reaches this percent, 1-100 (default: 60)",
+        help="opt-in: after 30s idle, release empty KV backing once host "
+        "memory use reaches this percent, 1-100 (default: off)",
     )
     server.add_argument(
         "--gpu-duty-percent",
