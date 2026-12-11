@@ -1,90 +1,94 @@
-# 安静模式（外部控制器 + 启动参数）
+# Quiet mode (external controller + startup parameters)
 
-安静模式 = 在后台以较低资源运行不急于出结果的长期任务；用户有其他高负载工作时立即让出资源，负载结束后再恢复。
+[中文](QUIET_MODE.zh.md) · [README](../README.md)
 
-MLTF 本身**不监测负载、不管理任务**。它只提供“按参数运行”的能力，由外部控制器检测整机负载并切换参数。任务进度（哪些请求已完成）由调用方保存，MLTF 不做断点。
+Quiet mode = running long, non-urgent tasks in the background with lower resource use, yielding resources immediately when the user has other heavy work, and resuming when the load ends.
 
-## 可用于限制资源的参数
+MLTF itself **does not monitor load and does not manage tasks**. It only provides the ability to "run according to parameters"; an external controller detects whole-machine load and switches parameters. Task progress (which requests completed) is saved by the caller; MLTF keeps no checkpoints.
 
-这些参数都在**启动时**设定，运行中不能改。
+## Parameters available for limiting resources
 
-| 参数 | 限制的资源 | 安静模式建议值 |
+These parameters are set at **startup**. The duty percent, the dispatch pause, the request concurrency and the memory limit can additionally be changed at runtime through `/admin/profile` (see "Runtime adjustment" below); changing the others (for example `--max-context` or `--idle-reclaim-percent`) requires restarting the service.
+
+| Parameter | Resource limited | Quiet-mode suggestion |
 |---|---|---|
-| `--gpu-duty-percent N` | GPU 占空比（1–100）。每条命令结束后暂停 `命令耗时 × (100−N)/N`，单次最多 250 ms | `20`–`30` |
-| `--max-concurrent-requests` | 并发请求数（1–4） | `1` |
-| `--max-context` | 最大上下文，决定 KV 占用 | 按任务需要缩小 |
-| `--max-memory` | 引擎内存上限（不能低于权重，约 31 GiB） | 视情况 |
-| `--idle-reclaim-percent` | 空闲 30 秒后，整机内存占用达到该比例就释放空 KV | `30` |
+| `--gpu-duty-percent N` | GPU duty cycle (1–100). After each command the engine pauses `command time × (100−N)/N`, at most 250 ms per pause | `20`–`30` |
+| `--max-concurrent-requests` | Concurrent requests (1–4) | `1` |
+| `--max-context` | Maximum context, which decides KV usage | Shrink to what the task needs |
+| `--max-memory` | Engine memory ceiling (cannot go below the weights, about 31 GiB) | As needed |
+| `--idle-reclaim-percent` | After 30 idle seconds, free empty KV once host memory use reaches this percent | `30` |
 
-`--gpu-duty-percent` 是为安静模式新增的：nice/QoS 对 Metal 计算基本无效，只有让引擎自己停顿，GPU 才会真正降速。每条命令之后的暂停是 `命令耗时 × (100−N)/N`，但**单次暂停上限 250 ms**：实测发现，暂停过长时 GPU 会降频，下一条命令耗时被放大约 9 倍，公式又据此算出更长的暂停，形成恶性循环（N=25 时 256 个 token 用了约 4 分钟，仅 0.9 tok/s）。加上限后 decode 命令耗时恢复到约 95 ms。所以 decode 阶段的有效占空比下限约 28%（95 ms 命令配 250 ms 暂停），N 小于 28 时不会再慢下去。
+`--gpu-duty-percent` was added for quiet mode: nice/QoS have essentially no effect on Metal compute, so only making the engine pause itself actually slows the GPU down. The pause after each command is `command time × (100−N)/N`, but **a single pause is capped at 250 ms**: measurements showed that when pauses are too long the GPU drops its clocks, the next command's wall time inflates about 9×, and the formula then computes an even longer pause — a vicious cycle (at N=25, 256 tokens took about 4 minutes, only 0.9 tok/s). With the cap, decode command wall time is back to about 95 ms. So the effective duty-cycle floor for the decode phase is about 28% (a 95 ms command paired with a 250 ms pause); below N=28 it does not get slower.
 
-上限的代价：**命令越长，截断越多，实际 GPU 使用比例越高于 N**。例如 N=25 时一条 2 秒的长 prefill 只休息 250 ms，这段窗口内实际 GPU 使用比例约 89%（2000/2250）。暂停规则本身始终是按比例的（`wall × (100−N)/N`，封顶 250 ms）；要让长命令也严格按比例休息，需要在 duty<100 时缩小 prefill 分块，这不在当前实现范围内。
+The price of the cap: **the longer a command, the more it is truncated, and the more its actual GPU share exceeds N**. For example at N=25 a 2-second prefill rests only 250 ms, so within that window the effective GPU share is about 89% (2000/2250). The pause rule itself always stays proportional (`wall × (100−N)/N`, capped at 250 ms); making long commands rest exactly proportionally would require chunking prefill while duty < 100, which is out of scope for the current implementation.
 
-## 控制器的做法（切换即重启；不想重启请用下面的 `/admin/profile`）
+## What the controller does (switching means restarting; use `/admin/profile` below if you don't want to restart)
 
-1. 控制器定期读取整机 CPU、GPU（`ioreg` 的 AGXAccelerator `Device Utilization %`）和内存压力（`memory_pressure -Q`）。
-2. **进入高负载**：停止 MLTF 服务（`mltf service stop` 或 `launchctl bootout`），约 30 GiB 权重和 GPU 全部释放。
-3. **负载低于阈值并持续 N 秒**（带滞回，避免抖动）：用安静参数启动服务，例如
-   `mltf serve --gpu-duty-percent 25 --max-concurrent-requests 1 --idle-reclaim-percent 30`，
-   然后让客户端继续发送未完成的请求（请求可用 `priority: "background"`）。
-4. 被打断的请求在重启后由客户端重发；已完成的由客户端跳过。
-5. 判定时要排除 MLTF 自己造成的 GPU/CPU 占用，否则安静模式会把自己当成高负载。例如只在服务停止或请求间隙采样，或使用进程级 CPU 占用。
+1. The controller periodically reads whole-machine CPU, GPU (`ioreg` AGXAccelerator `Device Utilization %`) and memory pressure (`memory_pressure -Q`).
+2. **Entering heavy load**: stop the MLTF service (`mltf service stop` or `launchctl bootout`); the ~30 GiB of weights and the GPU are fully released.
+3. **Load below the threshold for N seconds** (with hysteresis to avoid flapping): start the service with quiet parameters, e.g. `mltf serve --gpu-duty-percent 25 --max-concurrent-requests 1 --idle-reclaim-percent 30`, then let clients keep sending the unfinished requests (requests can use `priority: "background"`).
+4. Interrupted requests are resent by the client after the restart; completed ones are skipped by the client.
+5. When judging, exclude the GPU/CPU usage caused by MLTF itself, otherwise quiet mode treats itself as heavy load. For example, sample only while the service is stopped or between requests, or use process-level CPU usage.
 
-代价：每次切换都要重新加载模型（数十秒），内存中的前缀缓存丢失（配置 `--ssd-root` 可保留部分）。
+The cost: every switch reloads the model (tens of seconds) and the in-memory prefix cache is lost (configuring `--ssd-root` keeps part of it).
 
-## 运行时调节：`/admin/profile`
+## Runtime adjustment: `/admin/profile`
 
-不重启、不重新加载模型，随时改资源占用。外部应用（测温度、内存占用的脚本）直接调用：
+Change resource usage at any time without restarting or reloading the model. External applications (scripts measuring temperature and memory use) call it directly:
 
 ```sh
-# 查看：requested 是你设过的值，applied 是引擎实际生效的值
+# Inspect: requested is what you set, applied is what the engine actually uses
 curl -s http://127.0.0.1:8000/admin/profile
 
-# 限速到 30%，同时把请求并发降到 1
+# Throttle to 30% and drop the request concurrency to 1
 curl -s -X POST http://127.0.0.1:8000/admin/profile \
   -d '{"gpu_duty_percent": 30, "max_concurrent_requests": 1}'
 
-# 暂停派发新命令（进行中的命令跑完，请求不会被取消）；再恢复
+# Pause dispatching new commands (running commands finish; requests are not
+# cancelled); resume afterwards
 curl -s -X POST http://127.0.0.1:8000/admin/profile -d '{"paused": true}'
 curl -s -X POST http://127.0.0.1:8000/admin/profile -d '{"paused": false}'
 
-# 下一条请求起，内存限额改为 48G；null 或 "auto" 回到启动上限
+# From the next request on, the memory limit becomes 48G; null or "auto"
+# returns to the startup ceiling
 curl -s -X POST http://127.0.0.1:8000/admin/profile -d '{"memory_limit": "48G"}'
 
-# 立即释放空的 KV 内存
+# Free empty KV memory immediately
 curl -s -X POST http://127.0.0.1:8000/admin/profile -d '{"reclaim_now": true}'
 ```
 
-| 设置 | 取值 | 生效时机 |
+| Setting | Values | When it applies |
 |---|---|---|
-| `gpu_duty_percent` | 1–100 | 立即 |
-| `paused` | true / false | 立即；暂停期间请求照常排队，超时仍按 `--request-timeout` 计 |
-| `max_concurrent_requests` | 1–4 | 立即；已在跑的请求不受影响，需要启动时带了 `--max-concurrent-requests`，否则返回 409 |
-| `memory_limit` | 字节数、`"48G"` 这样的大小、`null` | **所有请求结束、引擎空闲时**才生效，下一条请求使用新值；降低时会同时驱逐超出限额的缓存前缀 |
-| `reclaim_now` | `true` | 同样等引擎空闲后执行一次 |
+| `gpu_duty_percent` | 1–100 | Immediately |
+| `paused` | true / false | Immediately; while paused, requests queue as usual and timeouts still run per `--request-timeout` |
+| `max_concurrent_requests` | 1–4 | Immediately; running requests are unaffected; requires `--max-concurrent-requests` at startup, otherwise 409 |
+| `memory_limit` | bytes, a size like `"48G"`, `null` | **Only when all requests have finished and the engine is idle**; the next request uses the new value; lowering it also evicts cached prefixes beyond the limit |
+| `reclaim_now` | `true` | Also runs once after the engine becomes idle |
 
-约束：
+Constraints:
 
-- `memory_limit` 只能在“权重所需下限～启动时 `--max-memory`”之间调。启动值是上限（内存池按它规划），调高超过它会被拒绝（400），需要重启。想要最大灵活度，启动值就设成能接受的最大值。
-- 并发大于 1 时，“空闲”指所有请求都结束；持续有请求时，`memory_limit` 和 `reclaim_now` 会一直排队。`applied.memory_limit_pending_bytes` 能看到排队中的值。
-- `memory_limit` 的下限是引擎的最小需求内存，即 `applied` 里的 `memory_floor_bytes`（固定运行时 + 一个活动状态单元格 + 一个 KV extent，由内存规划器计算）。设得更低会被拒绝（400，响应里写明最小值）；native 侧也会把应用值钳到该下限，双重保险。
-- 运行中改的值在重启后失效，回到启动参数。
-- 接口走 HTTP：设置了 `--api-key` 时需要 key；没设置时只接受本机访问。所有数值都会校验，非法值返回 400，不会改变任何状态。
-- 引擎侧通过服务进程创建的私有临时目录交换设置（目录权限 0700，退出时删除），不新增原生协议帧。
+- `memory_limit` can only be adjusted between "what the weights need at minimum" and the startup `--max-memory`. The startup value is the ceiling (the memory pool is planned around it); raising it above the ceiling is rejected (400) and needs a restart. For maximum flexibility, start with the largest value you can accept.
+- With concurrency above 1, "idle" means all requests have finished; while requests keep arriving, `memory_limit` and `reclaim_now` stay queued. `applied.memory_limit_pending_bytes` shows the queued value.
+- The lower bound of `memory_limit` is the engine's minimum required memory, i.e. `memory_floor_bytes` in `applied` (fixed runtime + one active state cell + one KV extent, computed by the memory planner). Setting it lower is rejected (400, the response names the minimum); the native side also clamps the applied value to that floor, as a second guard.
+- Values changed at runtime are lost after a restart; the startup parameters take over again.
+- The interface is HTTP: it needs the key when `--api-key` is set; without it, only localhost access is accepted. All values are validated; invalid values return 400 and change nothing.
+- The engine side exchanges settings through a private temporary directory created by the service process (0700 permissions, removed at exit); no new native protocol frames are added.
 
-## 实测（M3 Max 128 GB，Qwen3.8-27B q8c，上下文 8K，并发 1）
+## Measurements (M3 Max 128 GB, Qwen3.8-27B q8c, context 8K, concurrency 1)
 
-同一请求（256 token，temperature 0），生成速度取 3 次中位数：
+The same request (256 tokens, temperature 0); generation speed is the median of 3 runs:
 
-| `--gpu-duty-percent` | 生成速度 | 相对 100% |
+| `--gpu-duty-percent` | Generation speed | Relative to 100% |
 |---:|---:|---:|
-| 100（不限速） | 26.0 tok/s | 100% |
+| 100 (unthrottled) | 26.0 tok/s | 100% |
 | 50 | 15.4 tok/s | 59% |
-| 25（带 250 ms 暂停上限） | 8.7 tok/s | 33% |
+| 25 (with the 250 ms pause cap) | 8.7 tok/s | 33% |
 
-注意：`ioreg` 的 `Device Utilization %` 在三档下都在 88–99%，不能用来衡量限速效果，GPU 功耗和温度未测量（需要 `powermetrics`，要 sudo）。已验证的只有“同一任务变慢、GPU 有空闲间隙”，不能据此宣称省电。
+Note: `ioreg`'s `Device Utilization %` reads 88–99% at all three settings and cannot measure throttling; GPU power and temperature were not measured (they need `powermetrics`, which requires sudo). What is verified is only that "the same task gets slower and the GPU has idle gaps"; no power-saving claim can follow from this.
 
-## 验证
+## Verification
 
-- `python3 -m unittest tests.test_gpu_duty_percent`：参数解析和透传。
-- 实测：同一请求在 `--gpu-duty-percent` 100/50/25 下比较生成速度和 GPU 利用率，见 PR 描述。
+- `python3 -m unittest tests.test_gpu_duty_percent`: argument parsing and pass-through.
+- `tests/engine_contract.cpp` (run by `make check`): C++ contract checks for the duty-pause formula, the 250 ms cap, the wake-up injection rules (an elapsed window wakes the loop once immediately) and the idle-reclaim default.
+- `python3 -m unittest tests.test_runtime_profile`: the `/admin/profile` controller — validation, the memory-floor (`memory_floor_bytes`) rejection and the applied-file publication.
+- Measurements: the same request at `--gpu-duty-percent` 100/50/25 compared for generation speed and GPU utilization; see the PR description.
