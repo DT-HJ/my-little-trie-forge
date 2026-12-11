@@ -130,10 +130,10 @@ public:
     return pending_.has_value();
   }
   // Wake-up instant for the event loop, or none when it can block on input
-  // and control events. `nowMilliseconds` is the caller's monotonic clock;
-  // duty windows are only injected while they are still in the future.
-  [[nodiscard]] std::optional<double> nextWakeupMilliseconds(
-      double nowMilliseconds) const;
+  // and control events. A duty window is injected while dispatch is not
+  // held; an already-elapsed window is injected too, so the loop wakes once
+  // immediately and tick() clears it at its dispatch gate.
+  [[nodiscard]] std::optional<double> nextWakeupMilliseconds() const;
   [[nodiscard]] EngineSnapshot snapshot() const;
   [[nodiscard]] ResourceWaitSnapshot resourceWaitSnapshot(double nowMilliseconds) const;
 

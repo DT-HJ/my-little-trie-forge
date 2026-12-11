@@ -350,8 +350,13 @@ bool Engine::tick(double now) {
     return progressed;
   if (dispatchHeld_)
     return progressed;
-  if (config_.dutyPercent < 100 && now < nextDispatchMilliseconds_)
-    return progressed;
+  if (config_.dutyPercent < 100) {
+    if (now < nextDispatchMilliseconds_)
+      return progressed;
+    // The window elapsed and dispatch is proceeding: clear it so a later
+    // wake-up computation cannot re-inject an already-elapsed deadline.
+    nextDispatchMilliseconds_ = 0;
+  }
   auto plan = scheduler_.next();
   if (std::FILE *trace = decodeReadyTrace())
     tracePlan(trace, "plan", scheduler_, plan ? &*plan : nullptr,
@@ -386,8 +391,7 @@ bool Engine::drainingForRecovery() const {
          });
 }
 
-std::optional<double> Engine::nextWakeupMilliseconds(
-    double nowMilliseconds) const {
+std::optional<double> Engine::nextWakeupMilliseconds() const {
   std::optional<double> result;
   if (pending_ || model_.needsHealthCheck())
     result = nextHealthCheckMilliseconds_;
@@ -409,15 +413,16 @@ std::optional<double> Engine::nextWakeupMilliseconds(
       result = wakeup;
   }
   // Without a command in flight, a throttled engine with work waits for the
-  // duty-cycle window instead of sleeping until the next request event. A
-  // stale window must not collapse the wake-up to zero while the engine is
-  // held, pressure-paused, or waiting on memory; those states sleep on the
-  // request deadlines, resource retries and control events instead.
+  // duty-cycle window instead of sleeping until the next request event. An
+  // elapsed window is injected as well: the loop then wakes once immediately
+  // and tick() clears it at its dispatch gate, so the deferred command runs
+  // at once. A held or pressure-paused dispatch must not wake on the window;
+  // those states sleep on the request deadlines, resource retries and
+  // control events instead.
   const bool dispatchBlocked =
       dispatchHeld_ || (config_.dispatchPaused && config_.dispatchPaused());
   if (!pending_ && config_.dutyPercent < 100 && !requests_.empty() &&
-      dutyWindowWakes(nextDispatchMilliseconds_, nowMilliseconds,
-                      dispatchBlocked) &&
+      dutyWindowWakes(nextDispatchMilliseconds_, dispatchBlocked) &&
       (!result || nextDispatchMilliseconds_ < *result))
     result = nextDispatchMilliseconds_;
   return result;

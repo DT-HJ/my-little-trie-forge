@@ -32,15 +32,19 @@ dutyPauseMilliseconds(double wallMilliseconds, double dutyPercent) noexcept {
 }
 
 // True when the duty window ending at `windowMilliseconds` should wake the
-// event loop: only a window still in the future gates a dispatch that could
-// otherwise run, and only while dispatch is not held or pressure-paused. An
-// elapsed or unset window, or a blocked dispatch, must not shorten the wake
-// up: injecting it collapses the poll timeout to zero and spins a core while
-// the engine actually waits on the pause, a memory retry, or a control event.
+// event loop: a set window wakes it unless dispatch is held or
+// pressure-paused, and those states sleep on the request deadlines, resource
+// retries and control events instead. An elapsed window wakes the loop too:
+// the poll then returns immediately once, tick() clears the window at its
+// dispatch gate and runs the deferred command, so an expired window runs the
+// work it deferred instead of collapsing the loop into repeated zero-timeout
+// polls. Deliberately no comparison against the current time: a tick that
+// deferred a dispatch microseconds before the window elapsed would otherwise
+// drop the wake-up and stall the deferred command until the next unrelated
+// event (the 500 ms pressure timer).
 [[nodiscard]] inline constexpr bool
-dutyWindowWakes(double windowMilliseconds, double nowMilliseconds,
-                bool dispatchBlocked) noexcept {
-  return !dispatchBlocked && windowMilliseconds > nowMilliseconds;
+dutyWindowWakes(double windowMilliseconds, bool dispatchBlocked) noexcept {
+  return !dispatchBlocked && windowMilliseconds > 0.0;
 }
 
 } // namespace splash::engine

@@ -217,7 +217,7 @@ void NativeRuntime::announceReady() {
 
 std::optional<double> NativeRuntime::millisecondsUntilNextWakeup() const {
   const double now = clocks_.monotonicMilliseconds();
-  auto wakeup = core_.nextWakeupMilliseconds(now);
+  auto wakeup = core_.nextWakeupMilliseconds();
   if (config_.storageCoordinator && config_.storageCoordinator->pending()) {
     const double storagePoll = now + 5.0;
     if (!wakeup || storagePoll < *wakeup)

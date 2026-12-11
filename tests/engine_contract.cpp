@@ -54,18 +54,16 @@ int main() {
   check(dutyPauseMilliseconds(100.0, 100.0) == 0.0, "100% never rests");
   check(dutyPauseMilliseconds(100.0, 0.0) == 0.0, "an invalid duty cannot rest");
 
-  // The duty window wakes the loop only while it is in the future and
-  // dispatch is not blocked; a stale or unset window must not collapse the
-  // wake-up timeout to zero and spin a core.
-  check(dutyWindowWakes(1000.0, 500.0, false),
-        "a future window gates dispatch");
-  check(!dutyWindowWakes(500.0, 500.0, false),
-        "a window ending exactly now does not wake again");
-  check(!dutyWindowWakes(400.0, 500.0, false),
-        "an elapsed window does not wake");
-  check(!dutyWindowWakes(0.0, 500.0, false), "an unset window does not wake");
-  check(!dutyWindowWakes(1000.0, 500.0, true),
+  // A set duty window wakes the loop unless dispatch is blocked. An elapsed
+  // window wakes it too: the loop then polls once with a zero timeout and
+  // tick() clears the window at its dispatch gate before running the
+  // deferred command, so an expired window cannot spin a core.
+  check(dutyWindowWakes(1000.0, false), "a future window wakes the loop");
+  check(dutyWindowWakes(500.0, false), "an elapsed window wakes once");
+  check(!dutyWindowWakes(0.0, false), "an unset window does not wake");
+  check(!dutyWindowWakes(1000.0, true),
         "a held or pressure-paused dispatch ignores the window");
+  check(!dutyWindowWakes(0.0, true), "a blocked dispatch ignores the window");
 
   // Idle reclaim is opt-in. The default never reclaims, however high the
   // host usage and however long the engine idles.
