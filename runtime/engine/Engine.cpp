@@ -1,5 +1,7 @@
 #include "engine/Engine.hpp"
 
+#include "engine/DutyCycle.hpp"
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -278,12 +280,6 @@ void Engine::setCompletionNotifier(std::function<void()> notifier) {
   completionNotifier_ = std::move(notifier);
 }
 
-namespace {
-// A long idle gap lets the GPU drop its clocks, which inflates the next
-// command's wall time and, through the duty formula, the next pause.
-constexpr double kMaxDutyPauseMilliseconds = 250.0;
-} // namespace
-
 bool Engine::tick(double now) {
   model_.checkHealth();
   nextHealthCheckMilliseconds_ = now + kHealthCheckIntervalMilliseconds;
@@ -335,11 +331,10 @@ bool Engine::tick(double now) {
     apply(command.plan, results, command.ticket->wallMilliseconds(),
           command.ticket->prefillTimingIsRepresentative());
     if (config_.dutyPercent < 100) {
-      nextDispatchMilliseconds_ =
-          now + std::min(kMaxDutyPauseMilliseconds,
-                         command.ticket->wallMilliseconds() *
-                             (100.0 - config_.dutyPercent) /
-                             config_.dutyPercent);
+      nextDispatchMilliseconds_ = now +
+                                  dutyPauseMilliseconds(
+                                      command.ticket->wallMilliseconds(),
+                                      config_.dutyPercent);
     }
     sweepTerminal();
     return true;
@@ -391,7 +386,8 @@ bool Engine::drainingForRecovery() const {
          });
 }
 
-std::optional<double> Engine::nextWakeupMilliseconds() const {
+std::optional<double> Engine::nextWakeupMilliseconds(
+    double nowMilliseconds) const {
   std::optional<double> result;
   if (pending_ || model_.needsHealthCheck())
     result = nextHealthCheckMilliseconds_;
@@ -413,8 +409,15 @@ std::optional<double> Engine::nextWakeupMilliseconds() const {
       result = wakeup;
   }
   // Without a command in flight, a throttled engine with work waits for the
-  // duty-cycle window instead of sleeping until the next request event.
+  // duty-cycle window instead of sleeping until the next request event. A
+  // stale window must not collapse the wake-up to zero while the engine is
+  // held, pressure-paused, or waiting on memory; those states sleep on the
+  // request deadlines, resource retries and control events instead.
+  const bool dispatchBlocked =
+      dispatchHeld_ || (config_.dispatchPaused && config_.dispatchPaused());
   if (!pending_ && config_.dutyPercent < 100 && !requests_.empty() &&
+      dutyWindowWakes(nextDispatchMilliseconds_, nowMilliseconds,
+                      dispatchBlocked) &&
       (!result || nextDispatchMilliseconds_ < *result))
     result = nextDispatchMilliseconds_;
   return result;

@@ -126,7 +126,11 @@ public:
   [[nodiscard]] bool commandInFlight() const noexcept {
     return pending_.has_value();
   }
-  [[nodiscard]] std::optional<double> nextWakeupMilliseconds() const;
+  // Wake-up instant for the event loop, or none when it can block on input
+  // and control events. `nowMilliseconds` is the caller's monotonic clock;
+  // duty windows are only injected while they are still in the future.
+  [[nodiscard]] std::optional<double> nextWakeupMilliseconds(
+      double nowMilliseconds) const;
   [[nodiscard]] EngineSnapshot snapshot() const;
   [[nodiscard]] ResourceWaitSnapshot resourceWaitSnapshot(double nowMilliseconds) const;
 
