@@ -357,6 +357,10 @@ void MemoryGovernor::releaseExternal(uint64_t bytes) noexcept {
 bool MemoryPressurePolicy::idleReclaimDue(
     const MemoryGovernorSnapshot &snapshot, double nowMilliseconds,
     bool engineIdle) noexcept {
+  // Idle reclaim is opt-in; zero never crosses the watermark comparison
+  // below, which would otherwise treat every engine as above any watermark.
+  if (idleReclaimPercent_ == 0)
+    return false;
   if (!engineIdle) {
     idleSinceMilliseconds_ = -1.0;
     return false;

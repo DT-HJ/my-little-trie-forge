@@ -1,5 +1,7 @@
 #include "engine/Engine.hpp"
 
+#include "engine/DutyCycle.hpp"
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -278,12 +280,6 @@ void Engine::setCompletionNotifier(std::function<void()> notifier) {
   completionNotifier_ = std::move(notifier);
 }
 
-namespace {
-// A long idle gap lets the GPU drop its clocks, which inflates the next
-// command's wall time and, through the duty formula, the next pause.
-constexpr double kMaxDutyPauseMilliseconds = 250.0;
-} // namespace
-
 bool Engine::tick(double now) {
   model_.checkHealth();
   nextHealthCheckMilliseconds_ = now + kHealthCheckIntervalMilliseconds;
@@ -335,11 +331,10 @@ bool Engine::tick(double now) {
     apply(command.plan, results, command.ticket->wallMilliseconds(),
           command.ticket->prefillTimingIsRepresentative());
     if (config_.dutyPercent < 100) {
-      nextDispatchMilliseconds_ =
-          now + std::min(kMaxDutyPauseMilliseconds,
-                         command.ticket->wallMilliseconds() *
-                             (100.0 - config_.dutyPercent) /
-                             config_.dutyPercent);
+      nextDispatchMilliseconds_ = now +
+                                  dutyPauseMilliseconds(
+                                      command.ticket->wallMilliseconds(),
+                                      config_.dutyPercent);
     }
     sweepTerminal();
     return true;
@@ -355,8 +350,13 @@ bool Engine::tick(double now) {
     return progressed;
   if (dispatchHeld_)
     return progressed;
-  if (config_.dutyPercent < 100 && now < nextDispatchMilliseconds_)
-    return progressed;
+  if (config_.dutyPercent < 100) {
+    if (now < nextDispatchMilliseconds_)
+      return progressed;
+    // The window elapsed and dispatch is proceeding: clear it so a later
+    // wake-up computation cannot re-inject an already-elapsed deadline.
+    nextDispatchMilliseconds_ = 0;
+  }
   auto plan = scheduler_.next();
   if (std::FILE *trace = decodeReadyTrace())
     tracePlan(trace, "plan", scheduler_, plan ? &*plan : nullptr,
@@ -413,8 +413,16 @@ std::optional<double> Engine::nextWakeupMilliseconds() const {
       result = wakeup;
   }
   // Without a command in flight, a throttled engine with work waits for the
-  // duty-cycle window instead of sleeping until the next request event.
+  // duty-cycle window instead of sleeping until the next request event. An
+  // elapsed window is injected as well: the loop then wakes once immediately
+  // and tick() clears it at its dispatch gate, so the deferred command runs
+  // at once. A held or pressure-paused dispatch must not wake on the window;
+  // those states sleep on the request deadlines, resource retries and
+  // control events instead.
+  const bool dispatchBlocked =
+      dispatchHeld_ || (config_.dispatchPaused && config_.dispatchPaused());
   if (!pending_ && config_.dutyPercent < 100 && !requests_.empty() &&
+      dutyWindowWakes(nextDispatchMilliseconds_, dispatchBlocked) &&
       (!result || nextDispatchMilliseconds_ < *result))
     result = nextDispatchMilliseconds_;
   return result;

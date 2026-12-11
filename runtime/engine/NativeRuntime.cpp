@@ -216,15 +216,15 @@ void NativeRuntime::announceReady() {
 }
 
 std::optional<double> NativeRuntime::millisecondsUntilNextWakeup() const {
+  const double now = clocks_.monotonicMilliseconds();
   auto wakeup = core_.nextWakeupMilliseconds();
   if (config_.storageCoordinator && config_.storageCoordinator->pending()) {
-    const double storagePoll = clocks_.monotonicMilliseconds() + 5.0;
+    const double storagePoll = now + 5.0;
     if (!wakeup || storagePoll < *wakeup)
       wakeup = storagePoll;
   }
   if (!wakeup)
     return std::nullopt;
-  double now = clocks_.monotonicMilliseconds();
   if (!std::isfinite(now))
     return 0.0;
   return std::max(0.0, *wakeup - now);

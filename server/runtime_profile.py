@@ -67,6 +67,7 @@ class ProfileController:
                 "memory_limit_bytes": applied.get("memory_limit_bytes"),
                 "memory_limit_pending_bytes": applied.get("memory_limit_pending_bytes") or None,
                 "memory_ceiling_bytes": applied.get("memory_ceiling_bytes"),
+                "memory_floor_bytes": applied.get("memory_floor_bytes"),
             },
             "max_concurrent_requests": None if admission is None else admission.stats(),
         }
@@ -98,7 +99,8 @@ class ProfileController:
             native["paused"] = int(body["paused"])
         if "memory_limit" in body:
             value = body["memory_limit"]
-            ceiling = (self._applied() or {}).get("memory_ceiling_bytes")
+            applied = self._applied() or {}
+            ceiling = applied.get("memory_ceiling_bytes")
             if ceiling is None:
                 raise ProfileError(503, "engine is not ready; retry shortly")
             if value is None or value == "auto":
@@ -112,6 +114,16 @@ class ProfileController:
                 if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
                     raise ProfileError(
                         400, "memory_limit must be null, a byte count or a size such as 48G"
+                    )
+                # An older native build may not publish the floor yet. The
+                # native side clamps the applied limit regardless, so a
+                # missing floor here only defers the rejection message.
+                floor = applied.get("memory_floor_bytes")
+                if floor is not None and value < floor:
+                    raise ProfileError(
+                        400,
+                        f"memory_limit cannot go below the engine's minimum "
+                        f"required memory of {floor} bytes",
                     )
                 if value > ceiling:
                     raise ProfileError(

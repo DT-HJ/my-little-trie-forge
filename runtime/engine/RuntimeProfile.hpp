@@ -32,10 +32,16 @@ struct RuntimeProfile final {
 // Duty and pause take effect at once. A new memory limit and a reclaim
 // request wait until no request is active, so the next request is the first
 // to see them. The applied state is published for the front end to read.
+// `floorBytes` is the engine's minimum required memory (the MemoryPlan's
+// minimumRequiredBytes: fixed runtime, one active state cell and one KV
+// extent). An applied limit never drops below it, whatever the request file
+// says, and it is published as memory_floor_bytes so the front end can
+// reject lower limits with a reason.
 class RuntimeProfileApplier final {
 public:
   RuntimeProfileApplier(std::filesystem::path directory,
-                        RuntimeProfile startup, uint64_t ceilingBytes);
+                        RuntimeProfile startup, uint64_t ceilingBytes,
+                        uint64_t floorBytes);
 
   // Owner thread only. Returns true while a follow-up pass is still useful.
   [[nodiscard]] bool update(NativeRuntime &runtime, MemoryGovernor &governor);
@@ -48,6 +54,7 @@ private:
   RuntimeProfile requested_;
   RuntimeProfile applied_;
   uint64_t ceilingBytes_ = 0;
+  uint64_t floorBytes_ = 0;
   std::string lastRequestText_;
   std::string lastPublished_;
 };

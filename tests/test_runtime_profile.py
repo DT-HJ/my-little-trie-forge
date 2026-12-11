@@ -12,6 +12,7 @@ from server.server import FrontendServer, WaitingAdmission, _parse_max_memory
 from tests.test_max_concurrent_requests import _app, _running
 
 CEILING = 96 * 1024**3
+FLOOR = 2 * 1024**3
 
 
 def _write_applied(directory, **overrides):
@@ -21,6 +22,7 @@ def _write_applied(directory, **overrides):
         "memory_limit_bytes": CEILING,
         "memory_limit_pending_bytes": 0,
         "memory_ceiling_bytes": CEILING,
+        "memory_floor_bytes": FLOOR,
         "reclaim_seq": 0,
     }
     values.update(overrides)
@@ -69,6 +71,31 @@ class ControllerTests(unittest.TestCase):
     def test_memory_limit_null_returns_to_the_ceiling(self):
         self.controller.update({"memory_limit": None})
         self.assertEqual(_requested(self.directory), {"memory_limit_bytes": "0"})
+
+    def test_memory_limit_below_the_floor_is_rejected(self):
+        with self.assertRaises(ProfileError) as caught:
+            self.controller.update({"memory_limit": str(FLOOR - 1)})
+        self.assertEqual(caught.exception.status, 400)
+        self.assertIn(str(FLOOR), caught.exception.message)
+        self.assertFalse(os.path.exists(os.path.join(self.directory, "profile")))
+
+    def test_memory_limit_at_the_floor_is_accepted(self):
+        self.controller.update({"memory_limit": str(FLOOR)})
+        self.assertEqual(
+            _requested(self.directory), {"memory_limit_bytes": str(FLOOR)}
+        )
+
+    def test_missing_floor_defers_to_the_native_clamp(self):
+        path = os.path.join(self.directory, "applied")
+        os.remove(path)
+        with open(path, "w") as handle:
+            handle.write(
+                "duty_percent=100\npaused=0\n"
+                f"memory_limit_bytes={CEILING}\nmemory_limit_pending_bytes=0\n"
+                f"memory_ceiling_bytes={CEILING}\nreclaim_seq=0\n"
+            )
+        self.controller.update({"memory_limit": "1G"})
+        self.assertEqual(_requested(self.directory), {"memory_limit_bytes": str(1024**3)})
 
     def test_request_limit_changes_the_gate(self):
         self.controller.update({"max_concurrent_requests": 1})
@@ -150,6 +177,7 @@ class EndpointTests(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertEqual(body["max_concurrent_requests"]["capacity"], 2)
             self.assertEqual(body["applied"]["gpu_duty_percent"], 100)
+            self.assertEqual(body["applied"]["memory_floor_bytes"], FLOOR)
             status, body = self._call(
                 server, "POST", {"gpu_duty_percent": 40, "max_concurrent_requests": 1}
             )

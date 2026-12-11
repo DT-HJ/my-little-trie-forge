@@ -238,7 +238,11 @@ class HTTPTests(unittest.TestCase):
             release.set()
             self.assertEqual(one.result()[0], 200)
             self.assertEqual(two.result()[0], 200)
-            self.assertEqual(server.generation_admission.stats()["active"], 0)
+            self.assertTrue(
+                _wait_for(
+                    lambda: server.generation_admission.stats()["active"] == 0
+                )
+            )
 
     def test_streaming_request_holds_the_slot_until_done(self):
         release = threading.Event()
@@ -267,7 +271,11 @@ class HTTPTests(unittest.TestCase):
             release.set()
             self.assertEqual(one.result()[0], 200)
             self.assertEqual(two.result()[0], 200)
-            self.assertEqual(server.generation_admission.stats()["active"], 0)
+            self.assertTrue(
+                _wait_for(
+                    lambda: server.generation_admission.stats()["active"] == 0
+                )
+            )
 
     def test_queued_deadline_expiry_times_out_and_frees_the_waiter(self):
         release = threading.Event()
@@ -293,7 +301,11 @@ class HTTPTests(unittest.TestCase):
             self.assertEqual(server.generation_admission.stats()["waiting"], 0)
             release.set()
             self.assertEqual(one.result()[0], 200)
-            self.assertEqual(server.generation_admission.stats()["active"], 0)
+            self.assertTrue(
+                _wait_for(
+                    lambda: server.generation_admission.stats()["active"] == 0
+                )
+            )
             status, _ = _post(server.server_port, {"timeout": 3})
             self.assertEqual(status, 200)
 
@@ -338,7 +350,11 @@ class HTTPTests(unittest.TestCase):
             )
             release.set()
             self.assertEqual(one.result()[0], 200)
-            self.assertEqual(server.generation_admission.stats()["active"], 0)
+            self.assertTrue(
+                _wait_for(
+                    lambda: server.generation_admission.stats()["active"] == 0
+                )
+            )
 
     def test_submission_failure_does_not_leak_active_capacity(self):
         backend = SimpleNamespace(
@@ -353,8 +369,11 @@ class HTTPTests(unittest.TestCase):
             for _ in range(2):
                 status, _ = _post(server.server_port, {})
                 self.assertEqual(status, 429)
-                self.assertEqual(
-                    server.generation_admission.stats()["active"], 0
+                self.assertTrue(
+                    _wait_for(
+                        lambda: server.generation_admission.stats()["active"]
+                        == 0
+                    )
                 )
 
     def test_running_failure_releases_the_slot_for_the_next_request(self):
@@ -374,10 +393,18 @@ class HTTPTests(unittest.TestCase):
         ):
             status, _ = _post(server.server_port, {})
             self.assertEqual(status, 500)
-            self.assertEqual(server.generation_admission.stats()["active"], 0)
+            self.assertTrue(
+                _wait_for(
+                    lambda: server.generation_admission.stats()["active"] == 0
+                )
+            )
             status, _ = _post(server.server_port, {})
             self.assertEqual(status, 200)
-            self.assertEqual(server.generation_admission.stats()["active"], 0)
+            self.assertTrue(
+                _wait_for(
+                    lambda: server.generation_admission.stats()["active"] == 0
+                )
+            )
 
     def test_waiters_stay_bounded_by_existing_ingress_limits(self):
         release = threading.Event()
@@ -412,7 +439,11 @@ class HTTPTests(unittest.TestCase):
             release.set()
             self.assertEqual(one.result()[0], 200)
             self.assertEqual(two.result()[0], 200)
-            self.assertEqual(server.generation_admission.stats()["active"], 0)
+            self.assertTrue(
+                _wait_for(
+                    lambda: server.generation_admission.stats()["active"] == 0
+                )
+            )
 
     def test_server_close_releases_queued_waiters(self):
         release = threading.Event()
@@ -453,8 +484,11 @@ class HTTPTests(unittest.TestCase):
                 )
                 release.set()
                 self.assertEqual(one.result()[0], 200)
-                self.assertEqual(
-                    server.generation_admission.stats()["active"], 0
+                self.assertTrue(
+                    _wait_for(
+                        lambda: server.generation_admission.stats()["active"]
+                        == 0
+                    )
                 )
         finally:
             release.set()

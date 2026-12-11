@@ -2047,14 +2047,17 @@ def parse_args(argv=None):
     parser.add_argument(
         "--idle-reclaim-percent",
         type=int,
-        help="after 30s idle, release empty KV backing once host memory use "
-        "reaches this percent, 1-100 (default: 60)",
+        help="opt-in: after 30s idle, release empty KV backing once host "
+        "memory use reaches this percent, 1-100 (default: off)",
     )
     parser.add_argument(
         "--gpu-duty-percent",
         type=int,
-        help="share of wall time the GPU may be busy, 1-100; below 100 the "
-        "engine pauses after each command to run slower (default: 100)",
+        help="share of wall time the GPU may be busy, 1-100; below 100 each "
+        "completed command rests wall*(100-N)/N, capped at 250 ms per pause, "
+        "so a background workload leaves the GPU idle in between; for long "
+        "commands (long prefills) the effective GPU share stays above N "
+        "(default: 100)",
     )
     parser.add_argument(
         "--max-request-size",

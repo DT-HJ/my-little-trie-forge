@@ -34,7 +34,10 @@ struct EngineConfig final {
   std::function<bool()> dispatchPaused;
   // Share of wall time the engine may keep commands on the GPU, 1-100. Below
   // 100, each completed command is followed by a dispatch pause of
-  // wall * (100 - duty) / duty so a background workload leaves the GPU idle.
+  // wall * (100 - duty) / duty, capped at 250 ms per pause (see
+  // engine/DutyCycle.hpp), so a background workload leaves the GPU idle in
+  // between. Commands longer than the cap, such as long prefills, therefore
+  // keep the effective GPU share above duty.
   uint32_t dutyPercent = 100;
   // Owner-thread hook for an optional asynchronous prefix restore. Return
   // true only after a bounded restore has been queued; storageReady() must
@@ -126,6 +129,10 @@ public:
   [[nodiscard]] bool commandInFlight() const noexcept {
     return pending_.has_value();
   }
+  // Wake-up instant for the event loop, or none when it can block on input
+  // and control events. A duty window is injected while dispatch is not
+  // held; an already-elapsed window is injected too, so the loop wakes once
+  // immediately and tick() clears it at its dispatch gate.
   [[nodiscard]] std::optional<double> nextWakeupMilliseconds() const;
   [[nodiscard]] EngineSnapshot snapshot() const;
   [[nodiscard]] ResourceWaitSnapshot resourceWaitSnapshot(double nowMilliseconds) const;
