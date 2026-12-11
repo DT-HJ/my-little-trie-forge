@@ -423,7 +423,8 @@ int runNative(const NativeArguments &arguments) {
     profileApplier.emplace(
         *arguments.controlDirectory,
         engine::RuntimeProfile{.dutyPercent = arguments.dutyPercent},
-        published->resources().memoryGovernor().snapshot().limitBytes);
+        published->resources().memoryGovernor().snapshot().limitBytes,
+        published->resources().memoryPlan().breakdown().minimumRequiredBytes);
   }
   transport.setControlHandler([&pressureMonitor, published, &profileApplier,
                                memoryReporter = engine::MemoryStatusReporter{},
